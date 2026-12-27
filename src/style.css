@@ -134,11 +134,17 @@ body {
 
 /* 升级包菜单：占满整行，与下方内容区左右边缘对齐 */
 .menu-row {
-  height: 570px;
+  /* .content 的 flex:1 会以 flex-basis:0 计算尺寸，单独写 height 在 Chromium 不生效。
+     这里让菜单区弹性占满剩余高度，由下方固定高度的“升级包信息”约束。 */
+  flex: 1 1 0;
+  height: auto;
+  min-height: 0;
   grid-template-columns: minmax(0, 1fr);
 }
 .package-detail {
+  flex: 0 0 170px;
   height: 170px;
+  min-height: 0;
   grid-template-columns: minmax(0, 1fr);
 }
 
