@@ -58,29 +58,39 @@ Tauri 的跨平台产物需各平台分别构建：Windows 包在 Windows 上构
 | 设备上的保存路径 | `/evideoktv/download/upk/<名>` | 避开 `/evideoktv/download/fire` 与 `/evideoktv/download/public/fire`（会被改写到曲库盘） |
 | 任务号 | 自动 | FG62 的 `taskid` / `fileid`，决定落地目录 `temp/<taskid>/` |
 | 目标版本号 | V13.4.14 | FG62 的 `updateversion` |
-| 回包端口 | 9936 | FG62 的 `returnport`，桌面端会绑定该端口监听 FG63 回包（"已接收/推送完毕/失败"） |
-| 等待 FG63 回包 | 6000ms | 收不到回包会给出警告与排查提示 |
+| 回包端口 | 9936 | FG62 的 `returnport`，桌面端绑定该端口只等待首条 FG63“已接收”回包（`errorcode=6`） |
+| 等待 FG63 回包 | 600000ms | FG62 发出后等待首条已接收回包的时间（新版第二次 FG63 固定发往设备本机 127.0.0.1，工具收不到） |
+| 等待推送应答 | 600000ms | TCP 8098 文件数据全部发送完后，等待设备 MD5 校验并返回 right/wrong 的时间；大包在设备上计算 MD5 可能较慢，与 ackWait 独立 |
+| download.done 轮询 | 1000ms / 600000ms | 通过 HTTP 9166 检查 `/bin/remoteupdate/temp/download.done` 的间隔 / 最长等待时长 |
 | 分块大小 / 块间隔 | 65536 / 10ms | 头块一次发完，文件体分块发送（服务端 readyRead 逐次消费，块间隔太小可能丢最后一包） |
 
 > 升级包必须与设备型号匹配：EVS8500 的应用包是 `…upk_EVS8500`，资源包是 `…upr_remote`；
 > X50 的 `fyresupdate_*.upr` 这类施工资源包不适用于 EVS8500 网关，升级中心会比版本/机型时跳过。
 > 遇到「收到包但没升级」请看 [TROUBLESHOOT.md](./TROUBLESHOOT.md)。
 
-### 第二次 FG63 回包
+### 下载完成判定（download.done）
 
-新版远程升级服务发送下载完成的 FG63 时，会读取
-`/evideoktv/bin/servicemanager/serverdata/serverlist.txt` 中最后一个字段为 `5`
-的网关记录，并使用该记录第 2 列的 IP。网关记录不一定排在第 2 行，多服务器时
-会逐行按行尾 `||5` 识别。工具在推送升级包前会自动并发执行：
+设备当前的新版 `remoteupdateservice`（2026-09-16）把第二次 FG63 固定发往 `127.0.0.1`，
+工具电脑收不到；`serverlist.txt` 的网关 IP 已不再影响它。因此工具改为：
 
-1. 通过设备 HTTP 9166 下载每台服务器的 `serverlist.txt`；
-2. 仅把最后一个字段为 `5` 的记录的第 2 列 IP 改为本机对应网卡 IP，其余字段和换行保持不变；
-3. 通过 TCP 8098 文件服务回传替换，等待服务端 `right` 确认。
+1. 工具通过 UDP 6402 发送 FG62 后，只等待第一条 FG63（`errorcode=6`，设备已接收任务）；
+2. 发送 FG62 前，先通过 HTTP 9166 `HEAD /bin/remoteupdate/temp/download.done`
+   记录各服务器已有旧标记的 `Last-Modified` 时间戳；
+3. 发送 FG62 后，后端平均每 1000ms（默认最长 600000ms）用 HTTP HEAD 轮询该地址；
+   只有当某台服务器出现 `download.done` 且其 `Last-Modified` **严格晚于**发送前的
+   旧标记时间戳（或发送前文件不存在、现在返回 200）时，才判该服务器下载完成；
+4. 所有服务器都出现新的 `download.done` 后，工具才显示“升级完成”。
 
-任一服务器修改失败时会在推送前中止升级。该流程不中断、不重启远程升级服务，
-因此第二回包遵循新地址；升级完成后设备重启会重新生成该文件。
-FG63 回包通过 `fg63-ack` 事件逐条实时推送到前端，收到两条（已接收 + 下载完成）
-后才判定本次升级完成。
+HTTP 9166 的文档根是 `/evideoktv`，所以 URL 路径不包含 `/evideoktv` 前缀：
+
+```text
+http://<服务器IP>:9166/bin/remoteupdate/temp/download.done
+```
+
+设备生成该标记时执行 `touch /evideoktv/bin/remoteupdate/temp/download.done`，
+该文件是 0 字节占位文件，用 HEAD 状态码 200 和 `Last-Modified` 判定即可。
+旧的 `serverlist.txt` 改写后端（`prepare_gateway_serverlist` / `serverlist.rs`）
+已删除。
 
 ## 排查参考
 
@@ -111,10 +121,13 @@ vod-upgrade/
 
 ## 后端命令
 
-- `push_package { host, port, file, remote, chunk?, delayMs? } -> "right" | "wrong"`
-- `prepare_gateway_serverlist { hosts[], httpPort?, tcpPort?, localIp?, chunk?, delayMs?, timeoutMs? } -> [{ host, ok, local_ip, matched_records, changed_records, original_ips, reply, error }]`
-  （推送升级包前下载并替换各服务器的网关配置）
-- `trigger_upgrade { host, port, file, remote, taskid, version, returnport?, ackWaitMs? } -> { sent, xml, acks[], listened, listen_error }`
+- `push_package { host, port, file, remote, chunk?, delayMs?, replyTimeoutMs? } -> "right" | "wrong"`
+- `push_packages_concurrent { targets[], file, chunk?, delayMs?, replyTimeoutMs? } -> [{ host, ok, reply }]`
+- `check_download_done { hosts[], httpPort?, timeoutMs? } -> [{ host, exists, last_modified, error }]`
+  （通过 HTTP 9166 HEAD 检查设备 `/bin/remoteupdate/temp/download.done` 是否已存在）
+- `wait_download_done { hosts[], httpPort?, pollMs?, timeoutMs?, notBeforeMs? } -> [{ host, exists, last_modified, error }]`
+  （并发轮询每台设备的 download.done，支持以旧标记 Last-Modified 为基线）
+- `trigger_upgrade { host, port, file, remote, taskid, version, returnport?, ackWaitMs?, autoUpdate?, waitForSecondAck? } -> { sent, xml, acks[], listened, listen_error }`
   （`acks` 为收到的 FG63 回包，含 `from` 与 `message` 原文）
   - 实际发送的 UDP 帧格式为 `"KM" + u32小端(负载长度) + 0x01 0x00 + FG62 XML`（KMProtocolObject 协议头）
 - 事件 `push-progress`：`{ stage, sent, total, percent }`
