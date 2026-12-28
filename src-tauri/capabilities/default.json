@@ -12,7 +12,7 @@
     "process:allow-restart",
     {
       "identifier": "http:default",
-      "allow": [{ "url": "https://*.iot.evideocloud.com.cn/" }]
+      "allow": [{ "url": "https://*.iot.evideocloud.com.cn/" },{ "url": "http://ktvme.anog.cn:9199/" }]
     }
   ]
 }

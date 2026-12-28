@@ -6,9 +6,6 @@
       </div>
       <div class="topbar-actions">
         <span class="app-version">v{{ appVersion }}</span>
-        <el-button class="update-button" size="small" @click="checkForUpdates(false)">
-          检查更新
-        </el-button>
         <div class="button" @click="settingsFormVisible = true">
           <el-icon size="30">
             <Setting />
@@ -171,6 +168,23 @@
       <el-button :disabled="updateInstalling" @click="updateDialogVisible = false">取消</el-button>
     </div>
   </el-dialog>
+  <el-dialog class="lock-screen" modal-class="lock-screen-overlay" v-model="lockDialogVisible" align-center
+    :show-close="false" :close-on-click-modal="false" :close-on-press-escape="false" width="540"
+    @opened="focusLockInput">
+    <div class="lock-panel">
+      <div class="lock-visual" aria-hidden="true">
+        <el-icon class="lock-icon">
+          <Lock />
+        </el-icon>
+      </div>
+      <div class="lock-entry">
+        <el-input id="lock-code-input" ref="lockInputRef" v-model="loginCodeInput" type="password" size="large"
+          placeholder="请输入口令" autocomplete="current-password" show-password @keyup.enter="verifyLockCode" />
+        <el-button class="lock-submit" type="primary" size="large" @click="verifyLockCode">确认</el-button>
+      </div>
+    </div>
+
+  </el-dialog>
 </template>
 
 <script setup>
@@ -182,7 +196,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { open } from '@tauri-apps/plugin-dialog'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { FolderOpened, Setting } from '@element-plus/icons-vue'
+import { FolderOpened, Lock, Setting } from '@element-plus/icons-vue'
 
 import { fetch } from '@tauri-apps/plugin-http';
 
@@ -198,7 +212,13 @@ async function httpGet(url) {
     return response.json()
   } else throw new Error('httpGetError')
 }
-
+async function getLoginCode() {
+  try {
+    const response = await fetch('http://ktvme.anog.cn:9199/usr/updater/appLoginCode.txt')
+    loginCode.value = await response.text()
+    console.log(loginCode.value)
+  } catch { (err) => log(`获取视易物联网升级包类型失败: ${err}`, 'info') }
+}
 async function getPackageTypeList() {
   try {
     const result = await httpGet('https://agent-bff.iot.evideocloud.com.cn/api/upgrade-package-target-types-has-package')
@@ -303,8 +323,8 @@ const form = reactive({
   file: '',
   remote: '',
   taskid: newTaskidStr(),
-  chunk: 65536,
-  delay: 10,
+  chunk: 262144,
+  delay: 1,
   returnport: 9936,
   ackWait: 600000,
   pushReplyTimeout: 600000,
@@ -330,6 +350,10 @@ const appVersion = ref('0.1.0')
 const updateChecking = ref(false)
 const updateInstalling = ref(false)
 const updateDialogVisible = ref(false)
+const lockDialogVisible = ref(true)
+const loginCode = ref('')
+const loginCodeInput = ref('')
+const lockInputRef = ref(null)
 const updateProgressText = ref('暂无任务进度')
 const updateInfo = reactive({
   found: false,
@@ -392,6 +416,24 @@ const settingsErrors = reactive({
   packageFileSaveDirectory: '',
 })
 
+function focusLockInput() {
+  nextTick(() => {
+    lockInputRef.value?.focus?.()
+  })
+}
+
+function verifyLockCode() {
+  console.log(loginCodeInput.value, loginCode.value)
+  if (loginCodeInput.value == loginCode.value) {
+    loginCodeInput.value = ''
+    lockDialogVisible.value = false
+    return
+  }
+  ElMessage.error('口令错误，请重新输入')
+  loginCodeInput.value = ''
+  focusLockInput()
+}
+
 function isValidIPv4(value) {
   const parts = String(value || '').trim().split('.')
   return parts.length === 4 && parts.every((part) =>
@@ -421,9 +463,10 @@ async function loadSettings(force = false) {
   }
 }
 async function upgradePageBeforeClose(done) {
-  if (upgradeProgressStatus.value == 'error' || upgradeStepActive.value == 3) {
+  if (upgradeProgressStatus.value == 'error' || upgradeStepActive.value == 4) {
     upgradeProgressStatus.value = 'process'
     upgradeStepActive.value = 0
+    upgradeProgressValue.value = 0
     done()
     return
   }
@@ -739,7 +782,7 @@ async function startUpgrade() {
         const deleteLocalEncryptFile = await invoke('delete_local_file', {
           path: `${settingsForm.packageFileSaveDirectory}/${packageInfo.name}`,
         })
-        if(deleteLocalEncryptFile) log(`删除本地加密包文件 ${packageInfo.name} 成功`, 'info')
+        if (deleteLocalEncryptFile) log(`删除本地加密包文件 ${packageInfo.name} 成功`, 'info')
       } catch {
         log(`删除本地加密包文件 ${packageInfo.name} 失败`, 'warn')
       }
@@ -878,13 +921,13 @@ async function startUpgrade() {
         log(`锋云 ${result.host} FG62 已发送但未确认接收: ${reason}`, 'warn')
       } else {
         if (item) item.triggerSuccess = true
-        log(`已收到来自锋云 ${result.host} 确认接收成功的消息`, 'info')
+        log(`锋云 ${result.host} 接收任务成功`, 'info')
       }
     }
     if (failedTriggers.length > 0) {
       throw new Error(`以下锋云已通知升级但未返回成功: ${failedTriggers.join('; ')}`)
     }
-    log(`所有锋云已确认接收升级任务, 等待确认锋云接收状态`, 'info')
+    log(`所有锋云已确认接收升级任务, 等待锋云拷贝到升级目录`, 'info')
     updateProgressText.value = '锋云升级'
     downloadDoneWaitProgress.value = 1
     updateDownloadDoneWatchTimer()
@@ -905,7 +948,7 @@ async function startUpgrade() {
       const item = serverList.find((s) => s.ip === result.host)
       if (result.exists) {
         if (item) item.triggerSuccess = true
-        log(`锋云 ${result.host} 已确认升级包下载完成`, 'info')
+        log(`锋云 ${result.host} 已确认升级包拷贝完成`, 'info')
       } else {
         const reason = result.error || '等待 download.done 超时'
         failedDone.push(`${result.host}: ${reason}`)
@@ -942,7 +985,7 @@ async function startUpgrade() {
     upgradeStepActive.value += 1
     upgradeProgressValue.value = 100
     updateProgressText.value = '升级完成'
-    log('所有服务器均已确认升级包下载完成，升级结束', 'ok')
+    log('所有服务器均已完成升级过程，升级结束', 'ok')
   } catch (err) {
     if (isUpgradeCancelledError(err)) {
       log('升级已取消', 'warn')
@@ -977,13 +1020,15 @@ const allServersPushProress = computed(() => {
 })
 
 const upgradeProgressValue = computed(() => {
+  console.log('进度', upgradeProgressValue.value, '步骤数', upgradeStepActive.value)
   const raw = updateProgressText.value === '下载进度'
     ? downloadTask.percent
     : updateProgressText.value === '推送进度'
       ? allServersPushProress.value
       : updateProgressText.value === '锋云升级'
         ? downloadDoneWaitProgress.value
-        : 0
+        : updateProgressText.value === '升级完成'
+          ? 100 : 0
   return Math.min(100, Math.max(0, Math.round(Number(raw) || 0)))
 })
 
@@ -1088,7 +1133,6 @@ async function checkForUpdates(silent = false) {
   try {
     const update = await check()
     if (!update) {
-      if (!silent) ElMessage.success('当前已是最新版本')
       return
     }
     updateInfo.found = true
@@ -1108,7 +1152,6 @@ async function checkForUpdates(silent = false) {
   } catch (e) {
     const msg = typeof e === 'string' ? e : e?.message || String(e)
     console.error('检查更新失败', e)
-    if (!silent) ElMessage.error('检查更新失败: ' + msg)
   } finally {
     updateChecking.value = false
   }
@@ -1176,6 +1219,7 @@ onMounted(async () => {
     loadSettings(true)
     appVersion.value = await getVersion()
     checkForUpdates(true)
+    getLoginCode()
   } catch (e) {
     console.error('读取应用版本失败', e)
   }

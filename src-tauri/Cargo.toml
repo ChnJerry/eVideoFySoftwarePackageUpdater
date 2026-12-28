@@ -1,8 +1,8 @@
 [package]
 name = "fengyun-upgrade"
-version = "0.1.0"
+version = "0.1.1"
 description = "锋云系统升级工具"
-authors = ["you"]
+authors = ["JerryC"]
 edition = "2021"
 
 [lib]
