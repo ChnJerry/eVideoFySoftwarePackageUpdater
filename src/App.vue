@@ -179,7 +179,7 @@
       </div>
       <div class="lock-entry">
         <el-input id="lock-code-input" ref="lockInputRef" v-model="loginCodeInput" type="password" size="large"
-          placeholder="请输入口令" autocomplete="current-password" show-password @keyup.enter="verifyLockCode" />
+          :placeholder="loginCodeInputPlaceHolder" autocomplete="current-password" show-password @keyup.enter="verifyLockCode" :disabled="loginCodeInputDisable"/>
         <el-button class="lock-submit" type="primary" size="large" @click="verifyLockCode">确认</el-button>
       </div>
     </div>
@@ -216,8 +216,10 @@ async function getLoginCode() {
   try {
     const response = await fetch('http://ktvme.anog.cn:9199/usr/updater/appLoginCode.txt')
     loginCode.value = await response.text()
-    console.log(loginCode.value)
-  } catch { (err) => log(`获取视易物联网升级包类型失败: ${err}`, 'info') }
+    loginCodeInputDisable.value = false
+  } catch { 
+    loginCodeInputPlaceHolder.value = "获取登录口令失败，请检查网络后重启程序"
+   }
 }
 async function getPackageTypeList() {
   try {
@@ -354,6 +356,8 @@ const lockDialogVisible = ref(true)
 const loginCode = ref('')
 const loginCodeInput = ref('')
 const lockInputRef = ref(null)
+const loginCodeInputDisable = ref(true)
+const loginCodeInputPlaceHolder = ref('请输入口令')
 const updateProgressText = ref('暂无任务进度')
 const updateInfo = reactive({
   found: false,
